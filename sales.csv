@@ -1,0 +1,5 @@
+sale_id,shop,timezone,sold_at,received_at,cents
+sale1,north,Europe/Moscow,2026-01-09T22:01:00Z,2026-01-09T22:02:00Z,250
+sale2,north,Europe/Moscow,2026-01-10T09:00:00Z,2026-01-12T05:00:00Z,420
+sale3,east,Asia/Vladivostok,2026-01-10T16:00:00Z,2026-01-10T16:02:00Z,700
+sale4,north,Europe/Moscow,2026-01-10T16:00:00Z,2026-01-10T16:02:00Z,300

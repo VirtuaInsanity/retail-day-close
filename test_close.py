@@ -40,3 +40,22 @@ def test_bad_batch():
         aggregate([row, dict(row, cents="2")], at(10).date(), at(11))
     with pytest.raises(ValueError, match="offset"):
         aggregate([dict(row, sold_at="2026-01-09T22:01:00")], at(10).date(), at(11))
+
+
+def test_cutoff_is_exclusive_even_with_an_offset():
+    day = at(10).date()
+    sale = {
+        "shop": "north",
+        "timezone": "Europe/Moscow",
+        "sold_at": "2026-01-10T09:00:00Z",
+        "cents": "100",
+    }
+    rows = [
+        dict(sale, sale_id="before", received_at="2026-01-11T14:59:59+03:00"),
+        dict(sale, sale_id="boundary", received_at="2026-01-11T15:00:00+03:00"),
+        dict(sale, sale_id="after", received_at="2026-01-11T15:00:01+03:00"),
+    ]
+
+    assert aggregate(rows, day, at(11)) == {"north": 100}
+    # The boundary and later rows are included once the cutoff advances.
+    assert aggregate(rows, day, at(12)) == {"north": 300}

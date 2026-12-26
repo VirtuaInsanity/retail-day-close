@@ -3,6 +3,7 @@ import json
 
 import pendulum
 import pytest
+from airflow.exceptions import AirflowFailException
 from airflow.models import DagBag
 
 from retail_close import ROOT, aggregate, close_days
@@ -59,3 +60,91 @@ def test_cutoff_is_exclusive_even_with_an_offset():
     assert aggregate(rows, day, at(11)) == {"north": 100}
     # The boundary and later rows are included once the cutoff advances.
     assert aggregate(rows, day, at(12)) == {"north": 300}
+
+
+def manual(conf):
+    from types import SimpleNamespace
+    from airflow.utils.types import DagRunType
+
+    return SimpleNamespace(run_type=DagRunType.MANUAL, conf=conf)
+
+
+def test_manual_repair_late_arrival(tmp_path, monkeypatch):
+    import shutil
+    import retail_close
+
+    source = tmp_path / "input"
+    source.mkdir()
+    shutil.copyfile(ROOT / "sales.csv", source / "sales.csv")
+    with (source / "sales.csv").open("a") as stream:
+        stream.write("late,north,Europe/Moscow,2026-01-10T09:00:00Z,2026-01-20T12:00:00Z,100\n")
+    monkeypatch.setattr(retail_close, "ROOT", source)
+    output = tmp_path / "out"
+    monkeypatch.setenv("RETAIL_OUTPUT", str(output))
+    target = output / "2026-01-10.json"
+    close_days(at(12))
+    original = target.read_bytes()
+    close_days(at(21))
+    assert target.read_bytes() == original
+    existing_files = sorted(output.iterdir())
+
+    conf = {"repair_date": "2026-01-10", "cutoff": "2026-01-20T15:00:00+03:00"}
+    close_days(at(21), dag_run=manual(conf))
+    assert target.read_bytes() == original
+    assert sorted(output.iterdir()) == existing_files
+    close_days(at(21), dag_run=manual(dict(conf, apply=True)))
+    assert json.loads(target.read_text())["totals_cents"] == {"north": 970}
+
+    newer = dict(conf, cutoff="2026-01-20T12:00:01Z", apply=True)
+    close_days(at(21), dag_run=manual(newer))
+    result = target.read_bytes()
+    assert json.loads(result) == {
+        "as_of": "2026-01-20T12:00:01+00:00",
+        "totals_cents": {"north": 1070},
+    }
+    close_days(at(21), dag_run=manual(newer))
+    close_days(at(21), dag_run=manual(dict(conf, apply=True)))
+    assert target.read_bytes() == result
+    assert sorted(output.iterdir()) == existing_files
+
+
+@pytest.mark.parametrize("changes", [
+    {"repair_date": "20260110"},
+    {"repair_date": "2026-01-32"},
+    {"cutoff": "2026-01-20T12:00:00"},
+    {"cutoff": "2026-01-11T11:59:59Z"},
+    {"cutoff": "2999-01-01T12:00:00Z"},
+    {"apply": "true"},
+    {"unknown": 1},
+    {"repair_date": None},
+])
+def test_invalid_repair_has_no_side_effects(tmp_path, monkeypatch, changes):
+    output = tmp_path / "not-created"
+    monkeypatch.setenv("RETAIL_OUTPUT", str(output))
+    conf = {"repair_date": "2026-01-10", "cutoff": "2026-01-20T12:00:00Z", "apply": True}
+    with pytest.raises(AirflowFailException):
+        close_days(at(21), dag_run=manual(dict(conf, **changes)))
+    assert not output.exists()
+
+
+def test_dry_run_does_not_create_output(tmp_path, monkeypatch, caplog):
+    output = tmp_path / "not-created"
+    monkeypatch.setenv("RETAIL_OUTPUT", str(output))
+    with caplog.at_level("INFO"):
+        close_days(at(21), dag_run=manual({
+            "repair_date": "2026-01-10", "cutoff": "2026-01-20T12:00:00Z",
+        }))
+    assert not output.exists()
+    assert '"north": 970' in caplog.text
+
+
+def test_scheduled_run_cannot_request_repair(tmp_path, monkeypatch):
+    from airflow.utils.types import DagRunType
+
+    output = tmp_path / "not-created"
+    monkeypatch.setenv("RETAIL_OUTPUT", str(output))
+    run = manual({"repair_date": "2026-01-10", "cutoff": "2026-01-20T12:00:00Z"})
+    run.run_type = DagRunType.SCHEDULED
+    with pytest.raises(AirflowFailException, match="manual"):
+        close_days(at(21), dag_run=run)
+    assert not output.exists()

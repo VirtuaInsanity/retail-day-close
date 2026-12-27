@@ -28,7 +28,10 @@ def test_late_arrival_and_backfill(tmp_path, monkeypatch):
     result = target.read_bytes()
     assert json.loads(result)["totals_cents"] == {"north": 970}
     assert json.loads((tmp_path / "2026-01-11.json").read_text())["totals_cents"] == {"east": 700}
+    # All three unchanged files must survive a repeated scheduled cutoff.
+    inodes = {file.name: file.stat().st_ino for file in tmp_path.glob("*.json")}
     close_days(at(12))
+    assert {file.name: file.stat().st_ino for file in tmp_path.glob("*.json")} == inodes
     close_days(at(11))
     assert target.read_bytes() == result
 
@@ -102,10 +105,22 @@ def test_manual_repair_late_arrival(tmp_path, monkeypatch):
         "as_of": "2026-01-20T12:00:01+00:00",
         "totals_cents": {"north": 1070},
     }
+    inode = target.stat().st_ino
     close_days(at(21), dag_run=manual(newer))
     close_days(at(21), dag_run=manual(dict(conf, apply=True)))
     assert target.read_bytes() == result
+    assert target.stat().st_ino == inode
     assert sorted(output.iterdir()) == existing_files
+
+    # A corrected input at the same cutoff is not an unchanged replay.
+    with (source / "sales.csv").open("a") as stream:
+        stream.write("correction,north,Europe/Moscow,2026-01-10T09:00:00Z,2026-01-20T12:00:00Z,50\n")
+    close_days(at(21), dag_run=manual(newer))
+    assert json.loads(target.read_text()) == {
+        "as_of": "2026-01-20T12:00:01+00:00",
+        "totals_cents": {"north": 1120},
+    }
+    assert target.stat().st_ino != inode
 
 
 @pytest.mark.parametrize("changes", [

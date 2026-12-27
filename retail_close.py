@@ -119,11 +119,16 @@ def close_days(data_interval_end, **context):
                         "totals_cents": aggregate(rows, day, cutoff)}) for day in days]
     for day, snapshot in snapshots:
         target = folder / f"{day}.json"
-        if target.exists() and timestamp(json.loads(target.read_text())["as_of"]) > cutoff:
+        previous = target.read_text() if target.exists() else None
+        if previous is not None and timestamp(json.loads(previous)["as_of"]) > cutoff:
             LOG.info("Skipped %s: a newer snapshot is already present", day)
             continue
         if not apply:
             LOG.info("Dry-run %s: %s", day, json.dumps(snapshot, sort_keys=True))
+            continue
+        # Do not trigger downstream file watchers for an identical snapshot.
+        if previous == json.dumps(snapshot, sort_keys=True):
+            LOG.info("Unchanged %s as of %s", day, snapshot["as_of"])
             continue
         write_snapshot(target, snapshot)
         LOG.info("Saved %s as of %s", day, snapshot["as_of"])

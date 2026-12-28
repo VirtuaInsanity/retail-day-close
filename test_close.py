@@ -163,3 +163,23 @@ def test_scheduled_run_cannot_request_repair(tmp_path, monkeypatch):
     with pytest.raises(AirflowFailException, match="manual"):
         close_days(at(21), dag_run=run)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("broken", [
+    "{invalid",
+    '{"totals_cents": {}}',
+    '{"as_of": 12}',
+    '{"as_of": "2026-01-10T12:00:00"}',
+])
+def test_bad_existing_snapshot_prevents_batch_writes(tmp_path, monkeypatch, broken):
+    monkeypatch.setenv("RETAIL_OUTPUT", str(tmp_path))
+    latest = tmp_path / "2026-01-11.json"
+    latest.write_text('{"as_of": "2026-01-11T12:00:00+00:00", "totals_cents": {}}')
+    malformed = tmp_path / "2026-01-10.json"
+    malformed.write_text(broken)
+    before = {file.name: (file.read_bytes(), file.stat().st_ino)
+              for file in tmp_path.iterdir()}
+    with pytest.raises(AirflowFailException, match="2026-01-10.json"):
+        close_days(at(12))
+    assert {file.name: (file.read_bytes(), file.stat().st_ino)
+            for file in tmp_path.iterdir()} == before

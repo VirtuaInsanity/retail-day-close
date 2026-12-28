@@ -117,10 +117,25 @@ def close_days(data_interval_end, **context):
     # Validate the requested batch before touching the output directory.
     snapshots = [(day, {"as_of": cutoff.isoformat(),
                         "totals_cents": aggregate(rows, day, cutoff)}) for day in days]
+    # Read every existing cutoff before the first write. A malformed
+    # report must not leave the rolling batch partially refreshed.
+    existing = []
     for day, snapshot in snapshots:
         target = folder / f"{day}.json"
-        previous = target.read_text() if target.exists() else None
-        if previous is not None and timestamp(json.loads(previous)["as_of"]) > cutoff:
+        try:
+            previous = target.read_text() if target.exists() else None
+            previous_cutoff = (
+                timestamp(json.loads(previous)["as_of"]) if previous is not None else None
+            )
+        except (ValueError, KeyError, TypeError) as error:
+            raise AirflowFailException(
+                f"Invalid existing snapshot {target}: {error}"
+            ) from error
+        existing.append((target, snapshot, previous, previous_cutoff))
+
+    for target, snapshot, previous, previous_cutoff in existing:
+        day = target.stem
+        if previous_cutoff is not None and previous_cutoff > cutoff:
             LOG.info("Skipped %s: a newer snapshot is already present", day)
             continue
         if not apply:
